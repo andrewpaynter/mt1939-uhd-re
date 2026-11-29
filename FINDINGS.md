@@ -83,9 +83,20 @@ Every build was flashed the same recoverable way as §4 (boot block never writte
 
 **Also checked, not ported:** MT1959's UHD read-channel coefficient tables. Its UHD rows differ from its normal BD-ROM rows in only a few entries (none at the lowest speed setting), and they appear to be applied only after identification. Still unported: a layer-2 calibration call, a layer-order table and an alternate front-end branch. None of these looks like it would turn "no signal at all" into a successful read.
 
-**Conclusion.** MT1939 now matches MT1959's UHD handling on everything found along the identification path, and it still never gets a readable signal from a pressed 33 GB/layer layer, anywhere on the disc. The most likely remaining explanation is the **silicon**: MT1959's read channel can resolve pressed 33 GB/layer pits and MT1939's can't, even with the same register settings. A missing setting we haven't found can't be ruled out, but there is no longer a concrete lead pointing to one.
+**Conclusion (revised 2026-11-29 — see §12).** MT1939 matches MT1959's UHD handling on the
+*parameters* found along the identification path, and still never gets a readable signal from a
+pressed 33 GB/layer layer. We *originally* read this as most likely a **silicon** limit. A later full
+decompilation (§9) and a quantitative differential (§12) have **weakened that conclusion**: MT1959
+branches on the UHD media class in ~50 distinct code sites that MT1939 lacks entirely, of which the
+whole project has replicated only a handful; the v3a–v3g experiments each changed a single parameter
+while the drive's **own** read-channel calibration was never even run on the disc (it is type-gated
+and skips UHD — see §12); and no hardware register or capability MT1939 physically lacks has ever
+been identified. So the honest status is **unresolved, now leaning toward an unfinished firmware port
+rather than silicon.** The silicon hypothesis is not dead, but it was overstated.
 
-**Answer to "why can't MT1939 do UHD":** classification is a firmware bug, and it's fixed here. Reading is blocked below every firmware setting MT1959 changes for UHD, which points to a hardware limit of the older chip.
+**Answer to "why can't MT1939 do UHD":** classification is a firmware bug, and it's fixed here.
+Reading still fails — but below a layer of MT1959 UHD handling that MT1939 has barely been given, so
+whether the block is firmware or silicon is **not yet established** (§12).
 
 ## 7. Update & recovery (why flashing here was safe to attempt)
 
@@ -97,7 +108,14 @@ Every build was flashed the same recoverable way as §4 (boot block never writte
 
 **Proven on hardware:** the AES-CMAC integrity crack and re-signing; that modified MT1939 firmware can be flashed, booted, and recovered (nine builds flashed over the course of the project); that the UHD *classification* failure is firmware and is fixable; and that porting MT1959's UHD settings for the identification path (front-end profile, speed, clock, servo profile and register changes) does **not** make the disc readable.
 
-**Open:** whether the read wall is purely silicon (most likely, see §6) or a setting not yet found. A full Ghidra decompilation of both firmwares (§9) surfaced one lead the value-porting experiments could not have covered: MT1959 runs an **adaptive read-channel equalizer calibration *inside* the disc-info read loop** (it tunes the read channel while watching the read-ready bit), whereas MT1939's read loop has no such calibration routine or call site. Testing it means porting that read-path *structure* into MT1939, not tweaking another parameter — the one well-motivated firmware experiment left (feasible: MT1939 has the same calibration hardware blocks). Answering the question definitively would otherwise need a datasheet or a way to watch the read-channel signal directly.
+**Open:** whether the read wall is firmware or silicon — **not yet established** (revised; see §12). The
+decompilation (§9) and differential (§12) show the UHD read path in MT1939 has only been partially
+enabled: MT1939's own read-channel calibration is type-gated and never runs on a UHD disc, and ~48 of
+MT1959's ~50 UHD-class code paths have no MT1939 equivalent and were never ported or tested. The
+well-motivated firmware experiments remaining are (a) **v4** — let MT1939 run its own calibration on
+the disc (built, `out/patched-v4.bin`, untested) — and (b) a **comprehensive C8 enablement** across
+all the unported UHD paths. Only if those fail is "silicon" well-supported. A datasheet or a direct
+read-channel signal probe would settle it independently.
 
 **Scope:** this work is about disc *identification and reading* only. It does nothing with AACS/decryption, and it does not produce a working UHD rip. It is a research result, not a product.
 
@@ -152,3 +170,48 @@ Static reverse engineering with Capstone in a container (`re/Dockerfile`); helpe
 - **AES-128-CMAC firmware-integrity scheme + public key:** [`mediatek-optical`](https://github.com/MattJackson/mediatek-optical) by MattJackson (independently re-verified here).
 - Prior reverse engineering of the MT1939 platform: [`coastermelt`](https://github.com/scanlime/coastermelt) (Micah Elizabeth Scott) and [`optical-disc-drive-re`](https://github.com/cyrozap/optical-disc-drive-re) (cyrozap).
 - The MakeMKV community forums for LibreDrive / firmware-flashing context, and for the description of MediaTek's packed code-overlay format.
+
+## 12. Reassessment (2026-11-29): the firmware case is stronger than §6 implied
+
+A full decompilation of both firmwares (§9) plus a quantitative differential shifted the balance away
+from the §6 "most likely silicon" reading. The findings, and an honest account of what was and wasn't
+checked:
+
+**Quantitative gap.** Counting genuine disc-type checks (`type>>2`, then compare):
+
+| type-class gate | MT1959 | MT1939 |
+|---|---|---|
+| **C8–CB (UHD 3-layer)** | **50 sites** | **0 sites** |
+| C0–C3 (pressed 1-layer) | 25 | 12 |
+| C4–C7 (pressed 2-layer) | 37 | 17 |
+
+MT1959 tailors behaviour for the UHD 3-layer class in ~50 places; MT1939 in none. The entire project
+(v1 + v3a–v3g + v4) has touched **two** of those paths.
+
+**A second firmware omission, found late.** Besides the classification bug (§1), MT1939 also skips its
+**own** read-channel calibration on a UHD disc: routine `0x1031C4` (the structural twin of MT1959's
+in-loop calibration) is invoked via a gate (`0x6A618`) that allows `type>>2 ∈ {0x30,0x31,0x39,0x3d}`
+and **omits `0x32` = C8–CB**. So every "the read-ready bit never asserts" observation was collected
+with the drive's own calibration loop disabled for UHD. A 12-byte patch (**v4**, `out/patched-v4.bin`,
+built and CMAC-verified, **untested on hardware**) adds `0x32` to that gate.
+
+**Why this weakens "silicon."** The read-ready bit (`0x04206080` bit 14) is the *output* of a
+servo/read-channel lock loop; if the loop that drives it is never run, the bit can't assert — a
+control-flow gap, not proof the hardware can't lock. The v3a–v3g experiments each changed a single
+parameter, serially, with that loop off. MT1939 also references the same read-channel hardware blocks
+MT1959 uses for UHD (measure `0x0420B400`, calib `0x04205040`, read-ready `0x04206080`), and **no
+register or capability MT1939 physically lacks has ever been identified** — "silicon" is an inference
+from failure-to-find, not a found gap. And the drive already resolves 33 GB/layer on recordable BDXL.
+
+**What was NOT checked (scope honesty).** The investigation was targeted at the critical path and at
+"this is UHD" type checks. Not audited: the other ~27 MT1939 pressed-class gates (for the same
+"forgot C8" pattern; 2/2 examined were omissions); a 1:1 map of MT1959's 50 UHD sites to MT1939; the
+~474 MT1939 sites that branch on "≥3 layers" (`type & 0xC8 == 0xC8`), where a *pressed* 3-layer disc
+is currently treated like *recordable* BDXL; and gates keyed on measured density or raw layer-vote
+counts rather than the type byte.
+
+**Revised stance.** Classification is firmware and fixed. The read block is **unresolved** — the
+evidence now leans toward an *unfinished firmware port* (most of MT1959's UHD handling was never
+replicated, and MT1939's own calibration is disabled for UHD) rather than a proven silicon limit.
+Settling it requires running v4 and building a comprehensive C8 enablement across the unported paths,
+then testing; only if that fails is silicon well-supported.
