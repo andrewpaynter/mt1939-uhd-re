@@ -97,7 +97,7 @@ Every build was flashed the same recoverable way as §4 (boot block never writte
 
 **Proven on hardware:** the AES-CMAC integrity crack and re-signing; that modified MT1939 firmware can be flashed, booted, and recovered (nine builds flashed over the course of the project); that the UHD *classification* failure is firmware and is fixable; and that porting MT1959's UHD settings for the identification path (front-end profile, speed, clock, servo profile and register changes) does **not** make the disc readable.
 
-**Open:** whether the read wall is purely silicon (most likely, see §6) or a setting not yet found. A full Ghidra decompilation of both firmwares (§9) surfaced one lead the value-porting experiments could not have covered: MT1959 adapts its read channel *inside* the disc-info read loop and applies a UHD capacity ceiling, whereas MT1939's read loop has neither call site. Testing that would mean adding read-path *structure* to MT1939, not another parameter — the one well-motivated firmware experiment left. Answering the question definitively would otherwise need a datasheet or a way to watch the read-channel signal directly.
+**Open:** whether the read wall is purely silicon (most likely, see §6) or a setting not yet found. A full Ghidra decompilation of both firmwares (§9) surfaced one lead the value-porting experiments could not have covered: MT1959 runs an **adaptive read-channel equalizer calibration *inside* the disc-info read loop** (it tunes the read channel while watching the read-ready bit), whereas MT1939's read loop has no such calibration routine or call site. Testing it means porting that read-path *structure* into MT1939, not tweaking another parameter — the one well-motivated firmware experiment left (feasible: MT1939 has the same calibration hardware blocks). Answering the question definitively would otherwise need a datasheet or a way to watch the read-channel signal directly.
 
 **Scope:** this work is about disc *identification and reading* only. It does nothing with AACS/decryption, and it does not produce a working UHD rip. It is a research result, not a product.
 
@@ -119,21 +119,27 @@ this repo (like the dumps and the MT1959 image).
   the identical bit-14 gate** (`0x851A2` ≡ MT1939 `0x10377C`), so the read-ready mechanism is the
   same silicon concept on both parts.
 
-**The new lead: MT1959 adapts the read channel *inside* the read loop; MT1939 does not.** MT1959's
-disc-info read loop performs **in-loop, media-keyed read-channel reprogramming** (a read-channel
-setter called ~14 times across its read path, with different parameter words per media class), and a
-sibling routine applies a **UHD-specific capacity/density ceiling** (a higher per-layer threshold for
-the UHD media classes, plus a mode bit). **MT1939's read loop has neither** — no in-loop read-channel
-reprogram call site at all, and no UHD capacity branch. It configures the front-end once and reads.
+**The new lead: MT1959 runs an *adaptive read-channel equalizer calibration* inside the read loop;
+MT1939 does not.** MT1959's disc-info read loop repeatedly calls a routine that programs the
+read-channel calibration block, then **measures signal quality while watching the very same
+read-ready bit** that gates the read, and adjusts the equalizer toward media-keyed target codes —
+i.e. it *tunes the read channel to the disc while trying to lock*. MT1939's disc-info read loop does
+layer/polarity tracking and a capacity check, then reads; it has **no equalizer-calibration call at
+all**, and no address-matched twin of that routine. (One thing I first reported here was wrong and is
+corrected: the **UHD capacity/density ceiling is present on both** chips — MT1939 has the identical
+threshold-and-mode-bit branch in its in-loop step — so that is *not* a difference. The adaptive
+calibration is.)
 
 This matters for interpreting the v3a–v3g results (§6). Those experiments ported MT1959's UHD
-*parameter values* (front-end profile, speed, clock, servo-profile, register bits). But this is
-read-path *structure*, not a value: you can't port a parameter into a call site that doesn't exist.
-So the previous experiments reproduced MT1959's **pre-read setup** faithfully, but not its **in-loop
-read behaviour**. The "silicon limit" conclusion (§6) therefore remains the most likely answer — the
-read-ready bit never asserted under any ported setting — but it is not fully closed: the one
-firmware experiment not yet genuinely tried is **building the missing read-loop structure into
-MT1939 and testing it**, rather than tweaking another constant. That prototype is being designed
+*parameter values* (front-end profile, speed, clock, servo-profile, register bits). But an adaptive
+calibration is read-path *structure*, not a value: you can't port a parameter into a routine and call
+site that don't exist. So the previous experiments reproduced MT1959's **pre-read setup** faithfully,
+but never *ran an adaptive calibration during the read*. The "silicon limit" conclusion (§6)
+therefore remains the most likely answer — the read-ready bit never asserted under any ported setting
+— but it is not fully closed: the one firmware experiment not yet genuinely tried is **porting that
+calibration routine into MT1939's read loop and testing it**, rather than tweaking another constant.
+Feasibility is good: MT1939 has the same calibration hardware blocks and most of the supporting
+accessors, so it is a mechanical re-target rather than a rewrite. That prototype is being designed
 statically; whether it is ever flashed is a separate, deliberate decision under the same recovery and
 safety constraints as §4/§7.
 
