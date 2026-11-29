@@ -97,15 +97,51 @@ Every build was flashed the same recoverable way as §4 (boot block never writte
 
 **Proven on hardware:** the AES-CMAC integrity crack and re-signing; that modified MT1939 firmware can be flashed, booted, and recovered (nine builds flashed over the course of the project); that the UHD *classification* failure is firmware and is fixable; and that porting MT1959's UHD settings for the identification path (front-end profile, speed, clock, servo profile and register changes) does **not** make the disc readable.
 
-**Open:** whether the read wall is purely silicon (most likely, see §6) or a setting not yet found. Answering it definitively would need a datasheet, or a way to watch the read-channel signal directly.
+**Open:** whether the read wall is purely silicon (most likely, see §6) or a setting not yet found. A full Ghidra decompilation of both firmwares (§9) surfaced one lead the value-porting experiments could not have covered: MT1959 adapts its read channel *inside* the disc-info read loop and applies a UHD capacity ceiling, whereas MT1939's read loop has neither call site. Testing that would mean adding read-path *structure* to MT1939, not another parameter — the one well-motivated firmware experiment left. Answering the question definitively would otherwise need a datasheet or a way to watch the read-channel signal directly.
 
 **Scope:** this work is about disc *identification and reading* only. It does nothing with AACS/decryption, and it does not produce a working UHD rip. It is a research result, not a product.
 
-## 9. Method & tooling
+## 9. Full decompilation (Ghidra), and a read-loop structural lead
+
+The earlier work (§1–§6) was targeted Capstone disassembly plus on-hardware event-log tracing. To
+cross-check it and look for anything missed, both firmwares were then **fully decompiled** with
+Ghidra (headless, `ARM:LE:32`, Thumb, execute-in-place so file offset = CPU address): ~4,800
+functions for MT1939 and ~6,700 for MT1959, emitted as C. This is static analysis of firmware for
+interoperability; the decompiled listings are LG-copyright derivatives and are kept local, not in
+this repo (like the dumps and the MT1959 image).
+
+**What the C confirms (independently of the Capstone work).**
+- The layer classifier types a 3-layer disc `0xE8` (same as recordable BDXL); the pressed-vs-
+  recordable test masks `& 0xCC` and has branches for **`0xC0` and `0xC4` only — no `0xC8`**. The
+  missing triple-layer-pressed case is right there in source.
+- The disc-info read routine gates on **bit 14** of the hardware status register (`0x04206080`):
+  it returns "not ready" while that bit is clear. MT1959's disc-info read is the **same routine with
+  the identical bit-14 gate** (`0x851A2` ≡ MT1939 `0x10377C`), so the read-ready mechanism is the
+  same silicon concept on both parts.
+
+**The new lead: MT1959 adapts the read channel *inside* the read loop; MT1939 does not.** MT1959's
+disc-info read loop performs **in-loop, media-keyed read-channel reprogramming** (a read-channel
+setter called ~14 times across its read path, with different parameter words per media class), and a
+sibling routine applies a **UHD-specific capacity/density ceiling** (a higher per-layer threshold for
+the UHD media classes, plus a mode bit). **MT1939's read loop has neither** — no in-loop read-channel
+reprogram call site at all, and no UHD capacity branch. It configures the front-end once and reads.
+
+This matters for interpreting the v3a–v3g results (§6). Those experiments ported MT1959's UHD
+*parameter values* (front-end profile, speed, clock, servo-profile, register bits). But this is
+read-path *structure*, not a value: you can't port a parameter into a call site that doesn't exist.
+So the previous experiments reproduced MT1959's **pre-read setup** faithfully, but not its **in-loop
+read behaviour**. The "silicon limit" conclusion (§6) therefore remains the most likely answer — the
+read-ready bit never asserted under any ported setting — but it is not fully closed: the one
+firmware experiment not yet genuinely tried is **building the missing read-loop structure into
+MT1939 and testing it**, rather than tweaking another constant. That prototype is being designed
+statically; whether it is ever flashed is a separate, deliberate decision under the same recovery and
+safety constraints as §4/§7.
+
+## 10. Method & tooling
 
 Static reverse engineering with Capstone in a container (`re/Dockerfile`); helpers in `mt1939/re/` (`fw.py` disassembly/search, `cmac.py` integrity verify + re-sign, `segtable.py` table parser, `buildpatch.py` the patched images + a small verified Thumb assembler, with one flag per experiment). For the MT1959 comparison: `mtkunpack.py` (overlay unpacker), `xmatch.py` (cross-firmware function matching), `mmio.py` (register census), `typechecks.py`/`uhdsites*.py` (disc-type branch census) and `veneers.py` (MT1959 stub resolution). The drive's internal event log was read read-only via vendor SCSI commands to instrument identification, before and after each experiment; `logparse.py` decodes it and `scratch/newrecs.py` counts key events between two captures. Several test builds added their own log records (event codes `3e01`–`3e07`) so each change could be confirmed as in force.
 
-## 10. Credits & references
+## 11. Credits & references
 
 - **AES-128-CMAC firmware-integrity scheme + public key:** [`mediatek-optical`](https://github.com/MattJackson/mediatek-optical) by MattJackson (independently re-verified here).
 - Prior reverse engineering of the MT1939 platform: [`coastermelt`](https://github.com/scanlime/coastermelt) (Micah Elizabeth Scott) and [`optical-disc-drive-re`](https://github.com/cyrozap/optical-disc-drive-re) (cyrozap).

@@ -27,6 +27,8 @@ The commonly repeated answer online is just "MT1939 can't do UHD, you need an MT
 4. **The real wall, located.** With classification fixed, the failure moves to the physical read: the drive never gets a readable signal from a UHD disc, neither at the disc-info zone nor anywhere in the data zone (the hardware "read-ready" bit never sets). A UHD disc is the *only* medium that is both **pressed** and **33 GB/layer**, a combination that postdates the chip. The drive reads 25 GB/layer pressed and 33 GB/layer *recordable*, but not 33 GB/layer *pressed*.
 5. **Side-by-side with a UHD-capable MT1959 firmware.** LG's official WH16NS60 updater contains a plaintext MT1959 image. It uses the **same register map and largely the same low-level code** as MT1939, plus about 54 UHD-only branches that MT1939 doesn't have (UHD media classes, a dedicated pressed-UHD front-end profile, an inner-zone mode, UHD speed rows). We ported the ones on the identification path to MT1939 step by step, **flashed and tested seven builds (v3a–v3g; one of them a pure trace)**, and confirmed from the drive's log that each change was in force. **None produced a single successful read.** With every UHD-specific setting we could find in place, the most likely remaining explanation is the **silicon** (the older chip's read channel can't resolve pressed 33 GB/layer pits), though a missing setting we haven't found can't be ruled out. Details: [FINDINGS §6](FINDINGS.md).
 
+6. **Full decompilation (Ghidra), and one lead left.** Both firmwares were then fully decompiled (≈4,800 functions for MT1939, ≈6,700 for MT1959). The C confirms the classifier, the missing pressed-triple-layer case, and that both chips gate the read on the *same* hardware read-ready bit. It also surfaced something the parameter-porting (item 5) could not have covered: **MT1959 reprograms its read channel *inside* the disc-info read loop (per media) and applies a UHD capacity ceiling, while MT1939's read loop has neither** — read-path *structure*, not a value, so there was no call site to port into. Silicon is still the most likely wall, but building that missing structure into MT1939 is the one firmware experiment not yet genuinely tried. See [FINDINGS §9](FINDINGS.md).
+
 This turns "MT1939 can't do UHD" from folklore into a specific, instrumented answer: classification is a fixable firmware bug; reading is blocked below the firmware settings that MT1959 changes for UHD.
 
 ## Scope & ethics (important)
@@ -41,6 +43,11 @@ The repository intentionally **does not include** LG's copyrighted firmware bina
 
 ```
 FINDINGS.md               Technical write-up: root cause, integrity scheme, candidate fix, addresses.
+ghidra/                   Full-decompilation pipeline (Ghidra 12.2 headless; see FINDINGS §9).
+  Dockerfile              Ghidra 12.2 + JDK 25 image.
+  PrepAnalysis.java       Pre-script: vector seeding + per-image analyzer settings.
+  SeedThumbProc.java      Post-script: named anchors, Thumb-prologue sweep, orphan-code wrapping.
+  ExportDecomp.java       Post-script: emits decompiled C + disassembly + function index.
 mt1939/
   re/                     Static-analysis tooling (Python, runs in Docker; see re/Dockerfile).
     fw.py                 Firmware disassembly/search helpers (Capstone).
@@ -70,6 +77,7 @@ mt1939/
 1. Dump your own drive's 2 MB firmware to `mt1939/dumps/dumpA_0-2M.bin` (read-only; see the notebook for the vendor READ BUFFER method, or use an SPI programmer).
 2. Build the analysis container: `docker build -t mt1939-re mt1939/re`.
 3. Run tools, e.g. verify the integrity table: `mt1939/re/run re/cmac.py`.
+4. Optional full decompilation to C: see [`ghidra/README.md`](ghidra/README.md) (Ghidra 12.2 headless).
 
 All analysis is **read-only** against a firmware dump. The build/patch tools only ever write to `mt1939/out/` — **they never touch a drive.**
 
