@@ -131,6 +131,25 @@ TL_ROW      = 0x1A70B4
 CLASS1_RPM  = 0x9F3
 UHD_RPM_ROW = [u if a == b else round(a * u / b) for a, b, u in zip(_STD39, _STD59, _UHD59)]
 
+# --- v4 (2026-11-29): run MT1939's OWN read-channel calibration on the UHD disc ------------
+# Decompilation found MT1939 already has the adaptive read-channel calibration (0x1031C4: programs
+# calib block 0x04205040+0x28 with 9<<17, toggles read-ready bit 14, measures min/max while reading
+# -- the structural twin of MT1959's 0x7F880). It is invoked via 0x103430, which FUN_0006a618 gates
+# on type>>2 in {0x30(C0-C3),0x31(C4-C7),0x39(E4-E7),0x3d(F4-F7)}. C8-CB (pressed 3-layer, i.e.
+# type>>2==0x32) is OMITTED -- so a UHD disc skips MT1939's calibration entirely (same shape of bug
+# as the classification one). v4 widens the first two equality checks (0x30,0x31) at 0x6a630 into a
+# range (0x30..0x32) so C8-CB joins the calibration path. In-place 12-byte edit; no free space/hook.
+# MUST stack on v1 (produces C8) + v3f (FE_FIX) + v3g (UHD_EXTRA) so the calibration refines the
+# MT1959-matched front-end, not the stock one. UNTESTED on hardware; do NOT flash without approval.
+V4_READCAL  = False
+V4_SITE     = 0x6A630
+# orig: cmp r1,#0x30; beq .L; ldrb r1,[r5]; lsr r1,#2; cmp r1,#0x31; beq .L   (.L=0x6a64c)
+V4_ORIG     = bytes.fromhex("30290bd029788908312907d0")
+# new:  subs r1,#0x30; cmp r1,#2; bls .L; nop; nop; nop   (catches 0x30/0x31/0x32)
+V4_PATCH    = bytes.fromhex("303902290ad900bf00bf00bf")
+if V4_READCAL:                 # v4 implies the v1 base + v3f + v3g (see note above)
+    FE_FIX = True; UHD_EXTRA = True
+
 # ---- tiny Thumb assembler (only the ops this routine needs) -----------------
 class Asm:
     def __init__(self, base):
@@ -412,6 +431,12 @@ def main():
             img[at:at+len(c)] = c
         img[HOOK5_SITE:HOOK5_SITE+4] = thumb_bl_bytes(HOOK5_SITE, NEWCODE5)
         img[HOOK6_SITE:HOOK6_SITE+4] = thumb_bl_bytes(HOOK6_SITE, NEWCODE6)
+    if V4_READCAL:
+        assert FE_FIX and UHD_EXTRA, "v4 must stack on v1 + v3f (FE_FIX) + v3g (UHD_EXTRA)"
+        assert bytes(img[V4_SITE:V4_SITE+12]) == V4_ORIG, "v4 site changed (expect the 0x30/0x31 type checks)"
+        assert len(V4_PATCH) == 12, "v4 patch must be exactly 12 bytes"
+        img[V4_SITE:V4_SITE+12] = V4_PATCH
+        print(f"=== v4: widened read-channel-calibration type-gate @0x{V4_SITE:06x} to include C8-CB (0x32) ===")
     # re-sign
     signed = cmac.resign(bytes(img))
     # verify integrity
@@ -421,7 +446,7 @@ def main():
     # write out
     outdir = os.path.join(os.path.dirname(DUMP), "..", "out"); outdir = os.path.abspath(outdir)
     os.makedirs(outdir, exist_ok=True)
-    outp = os.path.join(outdir, "patched-v3g.bin" if UHD_EXTRA else "patched-v3f.bin" if FE_FIX else "patched-v3e.bin" if CLASS1_FIX else "patched-v3d.bin" if TRACE else "patched-v3c.bin" if UHD_SPEED else "patched-v3b.bin" if DI_PROBE_DATAZONE else ("patched-v3a.bin" if PRESSED_TL_TYPE == 0xC4 else ("patched-v2.bin" if BIT18 else "patched.bin")))
+    outp = os.path.join(outdir, "patched-v4.bin" if V4_READCAL else "patched-v3g.bin" if UHD_EXTRA else "patched-v3f.bin" if FE_FIX else "patched-v3e.bin" if CLASS1_FIX else "patched-v3d.bin" if TRACE else "patched-v3c.bin" if UHD_SPEED else "patched-v3b.bin" if DI_PROBE_DATAZONE else ("patched-v3a.bin" if PRESSED_TL_TYPE == 0xC4 else ("patched-v2.bin" if BIT18 else "patched.bin")))
     open(outp, "wb").write(signed)
     print("wrote", outp, len(signed), "bytes; CALL_102B52 =", CALL_102B52, "BIT18 =", BIT18)
     # disassemble patched regions for review
